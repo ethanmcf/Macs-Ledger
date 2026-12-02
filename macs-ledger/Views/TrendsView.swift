@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Trends: this year against all time (average month, per category, and totals), every past month (tap one for its
+/// Trends: this year's income against spending (tap through to manage income), this year against all time (average month, per category, and totals), every past month (tap one for its
 /// breakdown), then a card per earlier year.
 struct TrendsView: View {
     @Environment(LedgerStore.self) private var store
@@ -16,6 +16,7 @@ struct TrendsView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 28) {
+                incomeVsSpending
                 yearVsAllTime
                 previousMonths
                 previousYears
@@ -41,12 +42,19 @@ struct TrendsView: View {
         monthTotals.filter { $0.month < month }
     }
 
-    /// Earlier years with spending, newest first. The monthly average counts only months that have spending.
+    /// Earlier years with spending or income, newest first. The monthly average counts only months that have
+    /// spending. `earned` is nil for years with no income recorded.
     private var previousYearTotals: [YearTotal] {
-        Dictionary(grouping: monthTotals.filter { $0.month.year < month.year }, by: \.month.year)
-            .map { year, months in
+        let spendingByYear = Dictionary(grouping: monthTotals.filter { $0.month.year < month.year }, by: \.month.year)
+        let incomeByYear = Dictionary(grouping: store.incomes.filter { $0.year < month.year }, by: \.year)
+        return Set(spendingByYear.keys).union(incomeByYear.keys)
+            .map { year in
+                let months = spendingByYear[year] ?? []
                 let spent = months.reduce(Decimal(0)) { $0 + $1.amount }
-                return YearTotal(year: year, total: spent, monthlyAverage: spent / Decimal(months.count))
+                let earned = incomeByYear[year].map { $0.reduce(Decimal(0)) { $0 + $1.amount } }
+                return YearTotal(year: year, total: spent,
+                                 monthlyAverage: months.isEmpty ? 0 : spent / Decimal(months.count),
+                                 earned: earned)
             }
             .sorted { $0.year > $1.year }
     }
@@ -57,6 +65,67 @@ struct TrendsView: View {
     }
 
     // MARK: - Sections
+
+    /// Net income: this year's income against spending, with what's left over. Tapping opens the Income page.
+    private var incomeVsSpending: some View {
+        let earned = store.totalIncome(inYear: month.year)
+        let spent = store.totalSpent(inYear: month.year)
+        let net = earned - spent
+        let largest = max(earned, spent)
+
+        return NavigationLink {
+            IncomeView()
+        } label: {
+            Card(title: "Net income · \(String(month.year))") {
+                VStack(spacing: 12) {
+                    comparisonBar("Earned", earned, of: largest, color: .green)
+                    comparisonBar("Spent", spent, of: largest, color: accent)
+                    Divider()
+                    HStack {
+                        Text(net >= 0 ? "Left over" : "Overspent")
+                            .font(.subheadline.weight(.semibold))
+                        Spacer()
+                        Text(abs(net), format: .currency(code: currencyCode).precision(.fractionLength(0)))
+                            .font(.title3.weight(.bold))
+                            .monospacedDigit()
+                            .foregroundStyle(net >= 0 ? Color.green : Color.orange)
+                    }
+                    HStack(spacing: 4) {
+                        Text(earned == 0 ? "Add income" : "View income")
+                        Image(systemName: "chevron.right")
+                    }
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(Color.blue)
+                    .frame(maxWidth: .infinity, alignment: .trailing)
+                }
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    /// Label, amount, and a bar scaled against the larger of income and spending.
+    private func comparisonBar(_ label: String, _ amount: Decimal, of largest: Decimal, color: Color) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text(label)
+                    .font(.subheadline)
+                Spacer()
+                Text(amount, format: .currency(code: currencyCode).precision(.fractionLength(0)))
+                    .font(.subheadline.weight(.semibold))
+                    .monospacedDigit()
+            }
+            GeometryReader { geo in
+                ZStack(alignment: .leading) {
+                    Capsule().fill(Color.secondary.opacity(0.12))
+                    Capsule()
+                        .fill(color.opacity(0.7))
+                        .frame(width: amount > 0 ? max(6, geo.size.width * share(amount, of: largest)) : 0)
+                }
+            }
+            .frame(height: 8)
+        }
+    }
 
     /// Side by side: this year's average month (overall and per category) against all time, then totals.
     /// Averages use complete months only; totals include this month so far.
@@ -71,7 +140,7 @@ struct TrendsView: View {
             .reduce(Decimal(0)) { $0 + $1.amount }
         let allSpent = store.expenses.reduce(Decimal(0)) { $0 + $1.amount }
 
-        return Card(title: "This year vs all time") {
+        return Card(title: "Spending") {
             if let allAverage = store.monthlyAverage(over: allMonths) {
                 Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 12) {
                         GridRow {
@@ -213,12 +282,25 @@ struct TrendsView: View {
                     .padding(.leading, 4)
                 ForEach(rows, id: \.year) { row in
                     Card(title: String(row.year)) {
-                        HStack(spacing: 16) {
-                            yearSummaryStat("Total spent", row.total)
-                            Divider()
-                            yearSummaryStat("Monthly average", row.monthlyAverage)
+                        VStack(alignment: .leading, spacing: 14) {
+                            HStack(spacing: 16) {
+                                yearSummaryStat("Total spent", row.total)
+                                Divider()
+                                yearSummaryStat("Monthly average", row.monthlyAverage)
+                            }
+                            .fixedSize(horizontal: false, vertical: true)
+                            // Only years with income recorded get the income row.
+                            if let earned = row.earned {
+                                let net = earned - row.total
+                                Divider()
+                                HStack(spacing: 16) {
+                                    yearSummaryStat("Earned", earned)
+                                    Divider()
+                                    yearSummaryStat("Net income", net, color: net >= 0 ? .green : .orange)
+                                }
+                                .fixedSize(horizontal: false, vertical: true)
+                            }
                         }
-                        .fixedSize(horizontal: false, vertical: true)
                     }
                 }
             }
@@ -226,7 +308,7 @@ struct TrendsView: View {
     }
 
     /// Labeled value used in the year cards.
-    private func yearSummaryStat(_ label: String, _ value: Decimal) -> some View {
+    private func yearSummaryStat(_ label: String, _ value: Decimal, color: Color = .primary) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             Text(label)
                 .font(.caption.weight(.semibold))
@@ -234,6 +316,7 @@ struct TrendsView: View {
             Text(value, format: .currency(code: currencyCode))
                 .font(.title3.weight(.bold))
                 .monospacedDigit()
+                .foregroundStyle(color)
                 .lineLimit(1)
                 .minimumScaleFactor(0.6)
         }
@@ -263,4 +346,5 @@ private struct YearTotal {
     let year: Int
     let total: Decimal
     let monthlyAverage: Decimal
+    let earned: Decimal?
 }

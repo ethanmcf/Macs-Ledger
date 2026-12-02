@@ -20,6 +20,8 @@ final class LedgerStore {
     private(set) var categories: [Category] = []
     /// All expenses, newest first.
     private(set) var expenses: [Expense] = []
+    /// All income, newest first.
+    private(set) var incomes: [Income] = []
     private var categoryByID: [String: Category] = [:]
 
     // MARK: Status shown in Settings › Cloud Sync
@@ -28,7 +30,7 @@ final class LedgerStore {
     /// True until Firestore has heard from the server (offline, or still connecting).
     private(set) var isOffline = true
     /// True while changes made on this phone haven't reached the server yet.
-    var hasPendingWrites: Bool { categoriesPending || expensesPending }
+    var hasPendingWrites: Bool { categoriesPending || expensesPending || incomesPending }
     
     var lastError: String? { readError ?? otherError }
     private var readError: String?
@@ -38,8 +40,10 @@ final class LedgerStore {
 
     private var categoriesPending = false
     private var expensesPending = false
+    private var incomesPending = false
     private var categoriesFromCache = true
     private var expensesFromCache = true
+    private var incomesFromCache = true
 
     private let db: Firestore
     private var listeners: [ListenerRegistration] = []
@@ -87,6 +91,7 @@ final class LedgerStore {
         ledgerKey = trimmed
         categories = []
         expenses = []
+        incomes = []
         categoryByID = [:]
         readError = nil
         otherError = nil
@@ -125,10 +130,20 @@ final class LedgerStore {
                 self.updateStatus()
             }
         })
+        listeners.append(ledger.collection("income").addSnapshotListener(includeMetadataChanges: true) { [weak self] snapshot, error in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                guard let snapshot else { return self.reportReadError(error) }
+                self.incomes = snapshot.documents.map(Income.init(document:)).sorted { $0.date > $1.date }
+                self.incomesPending = snapshot.metadata.hasPendingWrites
+                self.incomesFromCache = snapshot.metadata.isFromCache
+                self.updateStatus()
+            }
+        })
     }
 
     private func updateStatus() {
-        isOffline = categoriesFromCache || expensesFromCache
+        isOffline = categoriesFromCache || expensesFromCache || incomesFromCache
         readError = nil
     }
 
@@ -159,6 +174,8 @@ final class LedgerStore {
         case deleteCategory(String)
         case setExpense(Expense)
         case deleteExpense(String)
+        case setIncome(Income)
+        case deleteIncome(String)
     }
 
     /// A new document ID. Firestore makes these on the phone, so this works offline.
@@ -170,6 +187,7 @@ final class LedgerStore {
     func commit(_ changes: [Change]) {
         let categoriesRef = ledger.collection("categories")
         let expensesRef = ledger.collection("expenses")
+        let incomeRef = ledger.collection("income")
         for start in stride(from: 0, to: changes.count, by: 500) {
             let batch = ledger.firestore.batch()
             for change in changes[start..<min(start + 500, changes.count)] {
@@ -178,6 +196,8 @@ final class LedgerStore {
                 case .deleteCategory(let id): batch.deleteDocument(categoriesRef.document(id))
                 case .setExpense(let expense): batch.setData(expense.fields, forDocument: expensesRef.document(expense.id))
                 case .deleteExpense(let id): batch.deleteDocument(expensesRef.document(id))
+                case .setIncome(let income): batch.setData(income.fields, forDocument: incomeRef.document(income.id))
+                case .deleteIncome(let id): batch.deleteDocument(incomeRef.document(id))
                 }
             }
             // The completion runs once the server accepts or rejects the batch, which may be much later.
@@ -288,6 +308,41 @@ final class LedgerStore {
     /// Expenses recorded for a month, newest first.
     func expenses(for month: Month) -> [Expense] {
         expenses.filter { $0.monthKey == month.key }
+    }
+
+    // MARK: Income
+
+    func addIncome(amount: Decimal, date: Date, note: String) throws {
+        guard amount > 0 else { throw LedgerError.invalidAmount }
+        commit([.setIncome(Income(id: newID(), amount: amount, date: date, note: note.trimmingCharacters(in: .whitespacesAndNewlines)))])
+    }
+
+    func updateIncome(_ income: Income, amount: Decimal, date: Date, note: String) throws {
+        guard amount > 0 else { throw LedgerError.invalidAmount }
+        var updated = income
+        updated.amount = amount
+        updated.date = date
+        updated.note = note.trimmingCharacters(in: .whitespacesAndNewlines)
+        commit([.setIncome(updated)])
+    }
+
+    func deleteIncome(_ income: Income) {
+        commit([.deleteIncome(income.id)])
+    }
+
+    /// Income dated in a calendar year, newest first.
+    func incomes(inYear year: Int) -> [Income] {
+        incomes.filter { $0.year == year }
+    }
+
+    /// Total income dated in a calendar year.
+    func totalIncome(inYear year: Int) -> Decimal {
+        incomes(inYear: year).reduce(0) { $0 + $1.amount }
+    }
+
+    /// Total spent in a calendar year.
+    func totalSpent(inYear year: Int) -> Decimal {
+        expenses.filter { $0.monthKey / 100 == year }.reduce(0) { $0 + $1.amount }
     }
 }
 

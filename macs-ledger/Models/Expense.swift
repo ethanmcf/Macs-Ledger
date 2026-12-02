@@ -47,7 +47,7 @@ struct Expense: Identifiable, Hashable {
     }
 
     /// A stored number back to an exact amount in cents (42.18 stays 42.18, not 42.179999…).
-    private static func decimal(fromStored value: Any?) -> Decimal {
+    static func decimal(fromStored value: Any?) -> Decimal {
         let number = (value as? NSNumber)?.doubleValue ?? 0
         let cents = (number * 100).rounded()
         return Decimal(Int64(cents)) / 100
