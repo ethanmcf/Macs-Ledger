@@ -1,7 +1,7 @@
 import SwiftUI
 
-/// Trends: this year's income against spending (tap through to manage income), this year against all time (average month, per category, and totals), every past month (tap one for its
-/// breakdown), then a card per earlier year.
+/// Trends, in two groups. This year: net income (tap through to manage income) and the average month by category
+/// against your all-time usual. History: every past month (tap one for its breakdown), then a card per earlier year.
 struct TrendsView: View {
     @Environment(LedgerStore.self) private var store
 
@@ -15,11 +15,15 @@ struct TrendsView: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 28) {
-                incomeVsSpending
-                yearVsAllTime
-                previousMonths
-                previousYears
+            VStack(alignment: .leading, spacing: 32) {
+                group(String(month.year)) {
+                    incomeVsSpending
+                    averageMonth
+                }
+                group("History") {
+                    previousMonths
+                    previousYears
+                }
             }
             .padding(.horizontal, 20)
             .padding(.top, 8)
@@ -66,7 +70,17 @@ struct TrendsView: View {
 
     // MARK: - Sections
 
-    /// Net income: this year's income against spending, with what's left over. Tapping opens the Income page.
+    /// A titled group of cards.
+    private func group(_ title: String, @ViewBuilder content: () -> some View) -> some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text(title)
+                .font(.title3.weight(.bold))
+                .padding(.leading, 4)
+            content()
+        }
+    }
+
+    /// Net income: this year's income against spending, with the net. Tapping opens the Income page.
     private var incomeVsSpending: some View {
         let earned = store.totalIncome(inYear: month.year)
         let spent = store.totalSpent(inYear: month.year)
@@ -76,16 +90,16 @@ struct TrendsView: View {
         return NavigationLink {
             IncomeView()
         } label: {
-            Card(title: "Net income · \(String(month.year))") {
+            Card(title: "Net income") {
                 VStack(spacing: 12) {
                     comparisonBar("Earned", earned, of: largest, color: .green)
                     comparisonBar("Spent", spent, of: largest, color: accent)
                     Divider()
                     HStack {
-                        Text(net >= 0 ? "Left over" : "Overspent")
+                        Text("Net")
                             .font(.subheadline.weight(.semibold))
                         Spacer()
-                        Text(abs(net), format: .currency(code: currencyCode).precision(.fractionLength(0)))
+                        Text(net, format: .currency(code: currencyCode).precision(.fractionLength(0)))
                             .font(.title3.weight(.bold))
                             .monospacedDigit()
                             .foregroundStyle(net >= 0 ? Color.green : Color.orange)
@@ -127,93 +141,74 @@ struct TrendsView: View {
         }
     }
 
-    /// Side by side: this year's average month (overall and per category) against all time, then totals.
-    /// Averages use complete months only; totals include this month so far.
-    private var yearVsAllTime: some View {
+    /// This year's average month, overall and per category, each with a badge comparing it to the all-time
+    /// average ("usual"). Complete months only. Until this year has a complete month (January), it shows the
+    /// all-time averages without badges.
+    private var averageMonth: some View {
         let yearMonths = store.completeMonths(from: Month(year: month.year, month: 1))
         let allMonths = store.completeMonths()
         let yearAverage = store.monthlyAverage(over: yearMonths)
         let yearByCategory = Dictionary(store.categoryAverages(over: yearMonths).map { ($0.id, $0.amount) },
                                         uniquingKeysWith: { first, _ in first })
-        let yearSpent = store.expenses
-            .filter { $0.monthKey / 100 == month.year && $0.monthKey <= month.key }
-            .reduce(Decimal(0)) { $0 + $1.amount }
-        let allSpent = store.expenses.reduce(Decimal(0)) { $0 + $1.amount }
 
-        return Card(title: "Spending") {
+        return Card(title: "Average month") {
             if let allAverage = store.monthlyAverage(over: allMonths) {
-                Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 12) {
-                        GridRow {
-                            Color.clear.gridCellUnsizedAxes([.horizontal, .vertical])
-                            columnHeader("This year")
-                            columnHeader("All time")
+                VStack(alignment: .leading, spacing: 14) {
+                    HStack(alignment: .firstTextBaseline) {
+                        Text(yearAverage ?? allAverage, format: .currency(code: currencyCode).precision(.fractionLength(0)))
+                            .font(.title2.weight(.bold))
+                            .monospacedDigit()
+                        Spacer()
+                        if let yearAverage {
+                            changeBadge(yearAverage, comparedWith: allAverage, suffix: " vs usual")
                         }
-                        GridRow {
-                            Text("Average month")
+                    }
+                    Divider()
+                    // Every category with spending in a complete month, by all-time average.
+                    ForEach(store.categoryAverages(over: allMonths)) { category in
+                        HStack(spacing: 12) {
+                            Label(category.name, systemImage: category.icon)
+                                .font(.subheadline)
+                                .labelStyle(CategoryLabelStyle(accent: accent))
+                                .lineLimit(1)
+                            Spacer()
+                            let amount = yearAverage == nil ? category.amount : yearByCategory[category.id] ?? 0
+                            Text(amount, format: .currency(code: currencyCode).precision(.fractionLength(0)))
                                 .font(.subheadline.weight(.semibold))
-                            yearCell(yearAverage, comparedWith: allAverage, bold: true)
-                            amountCell(allAverage, bold: true)
-                        }
-                        Divider().gridCellUnsizedAxes(.horizontal)
-                        // Every category with spending in a complete month, by all-time average.
-                        ForEach(store.categoryAverages(over: allMonths)) { category in
-                            GridRow {
-                                Label(category.name, systemImage: category.icon)
-                                    .font(.subheadline)
-                                    .labelStyle(CategoryLabelStyle(accent: accent))
-                                    .lineLimit(1)
-                                yearCell(yearAverage == nil ? nil : yearByCategory[category.id] ?? 0,
-                                         comparedWith: category.amount)
-                                amountCell(category.amount)
+                                .monospacedDigit()
+                                .lineLimit(1)
+                            if yearAverage != nil {
+                                changeBadge(amount, comparedWith: category.amount)
+                                    .frame(minWidth: 58, alignment: .trailing)
                             }
                         }
-                        Divider().gridCellUnsizedAxes(.horizontal)
-                        GridRow {
-                            Text("Spent")
-                                .font(.subheadline.weight(.semibold))
-                            amountCell(yearSpent, bold: true)
-                            amountCell(allSpent, bold: true)
-                        }
+                    }
+                    Text(yearAverage == nil
+                         ? "All-time averages. This year's appear once January is over."
+                         : "Usual is your all-time monthly average.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                 }
             } else {
-                EmptyCardMessage("Comparisons appear once your first month is over")
+                EmptyCardMessage("Averages appear once your first month is over")
             }
         }
     }
 
-    private func columnHeader(_ title: String) -> some View {
-        Text(title)
+    /// How an amount differs from usual: "▲ 12%" orange (spending more), "▼ 5%" green (less), "—" when about the same.
+    private func changeBadge(_ amount: Decimal, comparedWith usual: Decimal, suffix: String = "") -> some View {
+        let change = usual > 0 ? ((amount - usual) / usual).doubleValue : 0
+        let color: Color = abs(change) < 0.005 ? .secondary : change > 0 ? .orange : .green
+        let text = abs(change) < 0.005
+            ? "—"
+            : "\(change > 0 ? "▲" : "▼") \(abs(change).formatted(.percent.precision(.fractionLength(0))))\(suffix)"
+        return Text(text)
             .font(.caption.weight(.semibold))
-            .foregroundStyle(.secondary)
-            .gridColumnAlignment(.trailing)
-    }
-
-    private func amountCell(_ amount: Decimal?, bold: Bool = false) -> some View {
-        Group {
-            if let amount {
-                Text(amount, format: .currency(code: currencyCode).precision(.fractionLength(0)))
-            } else {
-                Text("—").foregroundStyle(.secondary)
-            }
-        }
-        .font(.subheadline.weight(bold ? .semibold : .regular))
-        .monospacedDigit()
-        .lineLimit(1)
-    }
-
-    /// This year's amount, with how it differs from all time underneath ("▲ 12%" orange, "▼ 5%" green).
-    private func yearCell(_ amount: Decimal?, comparedWith allTime: Decimal, bold: Bool = false) -> some View {
-        VStack(alignment: .trailing, spacing: 1) {
-            amountCell(amount, bold: bold)
-            if let amount, allTime > 0 {
-                let change = ((amount - allTime) / allTime).doubleValue
-                if abs(change) >= 0.005 {
-                    Text("\(change > 0 ? "▲" : "▼") \(abs(change).formatted(.percent.precision(.fractionLength(0))))")
-                        .font(.caption2.weight(.semibold))
-                        .foregroundStyle(change > 0 ? Color.orange : Color.green)
-                }
-            }
-        }
+            .monospacedDigit()
+            .foregroundStyle(color)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 3)
+            .background(Capsule().fill(color.opacity(0.12)))
     }
 
     private var previousMonths: some View {
