@@ -262,60 +262,61 @@ struct TrendsView: View {
         }
     }
 
-    /// One card per earlier year, or a placeholder card when there are none.
-    @ViewBuilder
+    /// One card listing each earlier year. Each row: the year and its monthly average on the left, total spent
+    /// and (for years with income recorded) a net income badge on the right.
     private var previousYears: some View {
-        let rows = previousYearTotals
-        if rows.isEmpty {
-            Card(title: "Previous years") {
+        Card(title: "Previous years") {
+            let rows = previousYearTotals
+            if rows.isEmpty {
                 EmptyCardMessage("Past years will appear here")
-            }
-        } else {
-            VStack(alignment: .leading, spacing: 12) {
-                Text("Previous years")
-                    .font(.headline)
-                    .padding(.leading, 4)
-                ForEach(rows, id: \.year) { row in
-                    Card(title: String(row.year)) {
-                        VStack(alignment: .leading, spacing: 14) {
-                            HStack(spacing: 16) {
-                                yearSummaryStat("Total spent", row.total)
-                                Divider()
-                                yearSummaryStat("Monthly average", row.monthlyAverage)
-                            }
-                            .fixedSize(horizontal: false, vertical: true)
-                            // Only years with income recorded get the income row.
-                            if let earned = row.earned {
-                                let net = earned - row.total
-                                Divider()
-                                HStack(spacing: 16) {
-                                    yearSummaryStat("Earned", earned)
-                                    Divider()
-                                    yearSummaryStat("Net income", net, color: net >= 0 ? .green : .orange)
-                                }
-                                .fixedSize(horizontal: false, vertical: true)
-                            }
-                        }
+            } else {
+                VStack(spacing: 0) {
+                    ForEach(Array(rows.enumerated()), id: \.element.year) { index, row in
+                        if index > 0 { Divider() }
+                        yearRow(row)
+                            .padding(.vertical, 12)
                     }
                 }
             }
         }
     }
 
-    /// Labeled value used in the year cards.
-    private func yearSummaryStat(_ label: String, _ value: Decimal, color: Color = .primary) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(label)
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(.secondary)
-            Text(value, format: .currency(code: currencyCode))
-                .font(.title3.weight(.bold))
-                .monospacedDigit()
-                .foregroundStyle(color)
-                .lineLimit(1)
-                .minimumScaleFactor(0.6)
+    private func yearRow(_ row: YearTotal) -> some View {
+        HStack(alignment: .center, spacing: 12) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(String(row.year))
+                    .font(.headline)
+                if row.monthlyAverage > 0 {
+                    Text("\(row.monthlyAverage.formatted(.currency(code: currencyCode).precision(.fractionLength(0)))) / month")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .monospacedDigit()
+                }
+            }
+            Spacer()
+            VStack(alignment: .trailing, spacing: 4) {
+                HStack(alignment: .firstTextBaseline, spacing: 4) {
+                    Text(row.total, format: .currency(code: currencyCode).precision(.fractionLength(0)))
+                        .font(.subheadline.weight(.semibold))
+                        .monospacedDigit()
+                    Text("spent")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                if let earned = row.earned {
+                    let net = earned - row.total
+                    let color: Color = net >= 0 ? .green : .orange
+                    Text("\(net.formatted(.currency(code: currencyCode).precision(.fractionLength(0)).sign(strategy: .always()))) net")
+                        .font(.caption.weight(.semibold))
+                        .monospacedDigit()
+                        .foregroundStyle(color)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(Capsule().fill(color.opacity(0.12)))
+                }
+            }
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .lineLimit(1)
     }
 }
 
